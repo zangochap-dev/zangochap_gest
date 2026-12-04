@@ -1,10 +1,18 @@
 # Journal de mémoire IA
 
+## 2026-12-04 — Satisfaction client par produit (T-027)
+
+- Table `ProductSatisfaction` (une ligne par article de commande, `orderItemId` unique : une correction remplace la réponse, l'ancienne valeur reste dans `Order.history`). SQL `prisma/manual-migrations/add_product_satisfaction.sql` à appliquer AVANT le déploiement ; non appliqué au 04/12.
+- Règles dans `modules/orders/satisfaction.ts` : statuts DELIVERED et PARTIALLY_DELIVERED ; rôles commercial (ses commandes, via `checkOrderAccess`), admin, developer. Actions `getOrderSatisfaction` / `saveOrderSatisfaction` (`modules/orders/actions/satisfaction-actions.ts`), erreurs renvoyées comme données.
+- Écran : bouton « Satisfaction client » dans « Actions de la commande », fenêtre `_components/SatisfactionModal.tsx` (Satisfait / Non satisfait + commentaire par produit, articles non livrés grisés), badge « Satisfaction saisie » dans la liste (`satisfactionCount` ajouté par `getOrdersListData`, requête protégée si la table manque).
+- Choix par défaut à faire valider par le client : rôles commercial + admin, pas de note 1 à 5, « non satisfait » = statistique seulement (stats dans T-028). Non vérifié en navigateur : la table n'existe pas encore en base.
+
 ## 2026-12-04 — Blocage des produits en « Stock bloquant » (T-032)
 
 - Règle unique `modules/products/availability.ts` : stock disponible = stock physique − quantités des commandes actives non encore emballées (`stockDecremented = false`, hors statuts terminés, cadeaux et articles perso). Uniquement pour `stockMode = BLOCKING` ; MANAGED et ALWAYS_AVAILABLE inchangés (rupture commandable).
 - Contrôle final dans la transaction de `createOrderWithContext` (verrou `FOR UPDATE` sur les produits concernés), sauf reprogrammations ; contrôle aussi dans `updateOrderDetails` pour les quantités augmentées. `createOrder` renvoie l'erreur comme donnée (message masqué par Next.js sinon).
 - Masqués : boutique (accueil, shop, recherche), catalogue mobile (cache 60 s) ; page produit / fiche mobile par lien direct à 0 « Indisponible » ; panier mobile refusé (`OUT_OF_STOCK`) ; back-office : carte et variantes grisées « Stock épuisé ».
+- Testé en production le 04/12 (VESTE B78 à 0, BLAZER ORANGE à 1, commande test annulée) : masquage, refus serveur au-delà du stock, retour après annulation. Correctif suivant : le « + » du panier back-office (`NewOrderClient.tsx`, `getBlockingRemaining`) est plafonné au stock disponible ; non vérifié en navigateur avant déploiement.
 
 ## 2026-12-04 — Type de stock par produit (T-031)
 

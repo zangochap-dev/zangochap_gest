@@ -1,5 +1,16 @@
 # Journal de mémoire IA
 
+## 2026-12-19 — Commandes récupérées : tout afficher par défaut
+
+- `/zangochap-manager/orders/recovered` semblait vide : elle ne montrait par défaut que les commandes déjà livrées. Par défaut elle montre maintenant toutes les récupérations saisies (livrées ou en attente), période selon la date d'intervention. Les totaux et montants ne comptent toujours que les commandes livrées.
+- Hébergement : la production est sur Dokploy, pas sur Vercel (précisé par le propriétaire).
+
+## 2026-12-18 — Gestion des livreurs : le samedi n'est plus sauté
+
+- `AdminDeliveryClient.tsx`, `getNextDeliveryDate` : la date proposée est demain, sauf le dimanche (reporté au lundi). Avant, un vendredi proposait lundi. Vaut pour la date proposée en Repro-dispo et pour la date affichée par défaut sur la page (même fonction).
+- Calcul vérifié sur les 7 jours de la semaine (vendredi → samedi, samedi → lundi, dimanche → lundi). TypeScript OK, lint OK.
+- App livreur web (`app/zangochap-rider/DeliveryClient.tsx`) : même règle ; avant, une reprogrammation faite le samedi proposait dimanche. Le livreur peut toujours choisir une autre date. Non vérifié à l'écran.
+
 ## 2026-12-18 — Commandes récupérées ouvertes à tout le call center
 
 - Demande du propriétaire : tout commercial (call center) peut déclarer, corriger ou retirer la récupération de n'importe quelle commande éligible (retournée, reprogrammée, ou livrée après un retour), même s'il ne l'a pas enregistrée.

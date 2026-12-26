@@ -12,45 +12,11 @@ import DeliveryDispatchAuditModal, { type DispatchAuditActions } from "@/modules
 import { useRouter } from "next/navigation";
 import { useToast } from "@/components/Toast";
 import { reloadOnStaleServerAction } from "@/lib/stale-server-action";
+import {
+  buildSheets, canReschedule, closedDay, collectedAmount, escapeHtml, matchesSearch, orderAmount, parseKey, sumAmount,
+  type DeliveryAdminOrder, type Deliveryman,
+} from "./delivery-utils";
 import "./admin-delivery-client.css";
-
-type Deliveryman = {
-  id: string;
-  name: string;
-  phone: string | null;
-  // Colis portes sur les 14 derniers jours : distingue l'equipe active des comptes dormants.
-  recentCount?: number;
-};
-
-type DeliveryAdminItem = {
-  name: string;
-  size: string;
-  color: string;
-  qty: number;
-};
-
-type DeliveryAdminOrder = {
-  id: string;
-  ref: string;
-  customerName: string;
-  customerPhone: string;
-  customerPhone2?: string | null;
-  customerLocation?: string | null;
-  commune?: string | null;
-  total?: number | null;
-  discount?: number | null;
-  deliveryFee?: number | null;
-  deliveryNote?: string | null;
-  deliveryDate?: string | null;
-  deliverymanId?: string | null;
-  deliverymanName?: string | null;
-  status: string;
-  type?: string | null;
-  settlementId?: string | null;
-  updatedAt?: string | null;
-  createdAt?: string | null;
-  items?: DeliveryAdminItem[];
-};
 
 interface AdminDeliveryClientProps {
   activeOrders: DeliveryAdminOrder[];
@@ -73,9 +39,6 @@ const REPRO_DISPO_REASONS = [
 ];
 
 const DELIVERY_ASSIGNABLE_STATUSES = new Set(["PENDING", "CONFIRMED", "PARTIAL", "PREPARING", "UNAVAILABLE", "ALTERNATIVE", "PACKED", "ON_DELIVERY", "REPRO_DISPO"]);
-// Toute commande assignable à un livreur doit aussi pouvoir figurer sur sa fiche imprimée,
-// sinon une commande attribuée mais pas encore en PACKED (ex: CONFIRMED) reste invisible.
-const DELIVERY_SHEET_STATUSES = new Set([...DELIVERY_ASSIGNABLE_STATUSES, "REPROGRAMMED"]);
 const UNPACKED_STATUSES = ["PENDING", "CONFIRMED", "PARTIAL", "PREPARING", "UNAVAILABLE", "ALTERNATIVE"];
 // Statuts pris en charge par la repartition automatique (voir modules/orders/helpers/delivery-dispatch.ts).
 // Colis confirmes / en preparation inclus : la fenetre les propose par defaut (case decochable).
@@ -103,10 +66,6 @@ function getOrderRisks(order: DeliveryAdminOrder) {
 
 function matchesDateInput(value: unknown, dateInput: string) {
   return !dateInput || (typeof value === "string" && value.startsWith(dateInput));
-}
-
-function getOrderTimestamp(order: DeliveryAdminOrder) {
-  return new Date(order.updatedAt || order.createdAt || 0);
 }
 
 function dateInputValue(date: Date) {
@@ -335,24 +294,14 @@ export default function AdminDeliveryClient({ activeOrders, archivedOrders, deli
   // Perimetre = tous les filtres sauf le statut : sert aux indicateurs cliquables.
   const scopeOrders = useMemo(() => {
     return activeOrders.filter(o => {
-      const safeSearchTerm = (searchTerm || "").toLowerCase();
-      const refText = String(o.ref || "").toLowerCase();
-      const customerText = String(o.customerName || "").toLowerCase();
-      const driverText = String(o.deliverymanName || "").toLowerCase();
-      const communeText = String(o.commune || "").toLowerCase();
-
-      const matchesSearch =
-        refText.includes(safeSearchTerm) ||
-        customerText.includes(safeSearchTerm) ||
-        driverText.includes(safeSearchTerm) ||
-        communeText.includes(safeSearchTerm);
+      const matchesText = matchesSearch(o, searchTerm);
 
       const matchesDriver = filterDeliveryman === "ALL" || o.deliverymanId === filterDeliveryman;
       const matchesCommune = filterCommune === "ALL" || o.commune === filterCommune;
 
       const matchesDate = matchesDateInput(o.deliveryDate, filterDate);
 
-      return matchesSearch && matchesDriver && matchesCommune && matchesDate;
+      return matchesText && matchesDriver && matchesCommune && matchesDate;
     });
   }, [activeOrders, searchTerm, filterDeliveryman, filterCommune, filterDate]);
 
@@ -378,23 +327,13 @@ export default function AdminDeliveryClient({ activeOrders, archivedOrders, deli
 
   const filteredArchivedOrders = useMemo(() => {
     return archivedOrders.filter(o => {
-      const safeSearchTerm = (searchTerm || "").toLowerCase();
-      const refText = String(o.ref || "").toLowerCase();
-      const customerText = String(o.customerName || "").toLowerCase();
-      const driverText = String(o.deliverymanName || "").toLowerCase();
-      const communeText = String(o.commune || "").toLowerCase();
-
-      const matchesSearch =
-        refText.includes(safeSearchTerm) ||
-        customerText.includes(safeSearchTerm) ||
-        driverText.includes(safeSearchTerm) ||
-        communeText.includes(safeSearchTerm);
+      const matchesText = matchesSearch(o, searchTerm);
 
       const matchesDriver = filterDeliveryman === "ALL" || o.deliverymanId === filterDeliveryman;
       const matchesCommune = filterCommune === "ALL" || o.commune === filterCommune;
       const matchesDate = matchesDateInput(o.deliveryDate, filterDate);
 
-      return matchesSearch && matchesDriver && matchesCommune && matchesDate;
+      return matchesText && matchesDriver && matchesCommune && matchesDate;
     });
   }, [archivedOrders, searchTerm, filterDeliveryman, filterCommune, filterDate]);
 
@@ -497,32 +436,22 @@ export default function AdminDeliveryClient({ activeOrders, archivedOrders, deli
   // Group by date for the "history" view
   const groupedByDate = useMemo(() => {
     const groups: Record<string, DeliveryAdminOrder[]> = {};
-    const sortedOrders = [...filteredArchivedOrders].sort((a, b) =>
-      getOrderTimestamp(b).getTime() - getOrderTimestamp(a).getTime()
-    );
+    // Classees au jour reel de cloture, la plus recente d'abord.
+    const sortedOrders = filteredArchivedOrders
+      .map((order) => ({ order, date: closedDay(order) }))
+      .sort((a, b) => b.date.localeCompare(a.date));
 
-    sortedOrders.forEach(o => {
-      const date = getOrderTimestamp(o).toLocaleDateString("fr-CA"); // YYYY-MM-DD
+    sortedOrders.forEach(({ order, date }) => {
       if (!groups[date]) groups[date] = [];
-      groups[date].push(o);
+      groups[date].push(order);
     });
     return groups;
   }, [filteredArchivedOrders]);
 
   // Today's assigned orders grouped by deliveryman for delivery sheets
   const todaySheets = useMemo(() => {
-    const safeSearchTerm = (searchTerm || "").toLowerCase();
     const sheetBaseOrders = activeOrders.filter(o => {
-      const refText = String(o.ref || "").toLowerCase();
-      const customerText = String(o.customerName || "").toLowerCase();
-      const driverText = String(o.deliverymanName || "").toLowerCase();
-      const communeText = String(o.commune || "").toLowerCase();
-
-      const matchesSearch =
-        refText.includes(safeSearchTerm) ||
-        customerText.includes(safeSearchTerm) ||
-        driverText.includes(safeSearchTerm) ||
-        communeText.includes(safeSearchTerm);
+      const matchesText = matchesSearch(o, searchTerm);
 
       const matchesStatus = filterStatus === "ALL" ||
         (filterStatus === "UNASSIGNED" && !o.deliverymanId) ||
@@ -534,43 +463,16 @@ export default function AdminDeliveryClient({ activeOrders, archivedOrders, deli
       const matchesCommune = filterCommune === "ALL" || o.commune === filterCommune;
       const matchesDate = matchesDateInput(o.deliveryDate, filterDate) || (Boolean(o.deliverymanId) && !o.deliveryDate);
 
-      return matchesSearch && matchesStatus && matchesDriver && matchesCommune && matchesDate;
+      return matchesText && matchesStatus && matchesDriver && matchesCommune && matchesDate;
     });
 
-    // Get assigned orders + any BJ orders (except Cocody) based on current filters
-    const allRelevantOrders = sheetBaseOrders.filter(o => {
-      const isBJToBroadcast = o.ref?.toUpperCase().startsWith("BJ") && !o.commune?.toLowerCase().includes("cocody");
-      return DELIVERY_SHEET_STATUSES.has(o.status) && (o.deliverymanId || isBJToBroadcast);
-    });
-
-    const bjOrders = allRelevantOrders.filter(o => o.ref?.toUpperCase().startsWith("BJ") && !o.commune?.toLowerCase().includes("cocody"));
-    const assignedOrders = allRelevantOrders.filter(
-      (o): o is DeliveryAdminOrder & { deliverymanId: string } =>
-        Boolean(o.deliverymanId) && !(o.ref?.toUpperCase().startsWith("BJ") && !o.commune?.toLowerCase().includes("cocody"))
-    );
-
-    // Find all drivers who have at least one order assigned today
-    const activeDriverIds = new Set(assignedOrders.map(o => o.deliverymanId));
-
-    const sheets: Record<string, { driver: Deliveryman, orders: DeliveryAdminOrder[] }> = {};
-
-    // Initialize sheets for active drivers and add their specific orders
-    activeDriverIds.forEach(dId => {
-      const driver = deliverymen.find(d => d.id === dId);
-      sheets[dId] = {
-        driver: driver || { id: dId, name: 'Livreur Inconnu', phone: '' },
-        orders: assignedOrders.filter(o => o.deliverymanId === dId)
-      };
-    });
-
-    // Add all BJ orders to every active driver's sheet
-    Object.keys(sheets).forEach(dId => {
-      const existingIds = new Set(sheets[dId].orders.map(o => o.id));
-      const bjToAdd = bjOrders.filter(o => !existingIds.has(o.id));
-      sheets[dId].orders = [...sheets[dId].orders, ...bjToAdd];
-    });
-
-    return Object.values(sheets);
+    // Les colis BJ sont montres a toute l'equipe, mais ne comptent que chez leur livreur.
+    return buildSheets(sheetBaseOrders, deliverymen).map(({ driver, orders, shared }) => ({
+      driver,
+      orders: [...orders, ...shared],
+      counted: orders,
+      sharedIds: new Set(shared.map((order) => order.id)),
+    }));
   }, [activeOrders, searchTerm, filterStatus, filterDeliveryman, filterCommune, filterDate, deliverymen]);
 
   const handleExportWord = (driverId?: string) => {
@@ -585,11 +487,11 @@ export default function AdminDeliveryClient({ activeOrders, archivedOrders, deli
 
     let bodyContent = "";
 
-    sheetsToExport.forEach(({ driver, orders: driverOrders }, idx) => {
-      const totalAmount = driverOrders.reduce((s, o) => s + (o.total || 0) + (o.deliveryFee || 0) - (o.discount || 0), 0);
-      const totalProducts = driverOrders.reduce((s, o) => s + (o.total || 0) - (o.discount || 0), 0);
-      const totalDeliveryFee = driverOrders.reduce((s, o) => s + (o.deliveryFee || 0), 0);
-      const sheetDateObj = filterDate ? new Date(filterDate) : new Date();
+    sheetsToExport.forEach(({ driver, orders: driverOrders, counted, sharedIds }, idx) => {
+      const totalAmount = sumAmount(counted);
+      const totalDeliveryFee = counted.reduce((s, o) => s + Number(o.deliveryFee || 0), 0);
+      const totalProducts = totalAmount - totalDeliveryFee;
+      const sheetDateObj = filterDate ? parseKey(filterDate) : new Date();
       const dateStr = sheetDateObj.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 
       const byCommune: Record<string, DeliveryAdminOrder[]> = {};
@@ -602,10 +504,10 @@ export default function AdminDeliveryClient({ activeOrders, archivedOrders, deli
       let sheetHtml = `
         <div style="font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; color: #1A1410;">
           <h1 style="color: #D4541C; font-size: 24px; margin-bottom: 4px; border-bottom: 2px solid #D4541C; padding-bottom: 8px;">
-            Fiche de livraison — ${driver.name}
+            Fiche de livraison — ${escapeHtml(driver.name)}
           </h1>
           <p style="font-size: 14px; color: #666; margin-top: 0; margin-bottom: 20px;">
-            <strong>Date :</strong> ${dateStr} | <strong>Téléphone :</strong> ${driver.phone || 'N/A'} | <strong>Total Colis :</strong> ${driverOrders.length}
+            <strong>Date :</strong> ${dateStr} | <strong>Téléphone :</strong> ${escapeHtml(driver.phone || 'N/A')} | <strong>Total Colis :</strong> ${driverOrders.length}
           </p>
       `;
 
@@ -615,7 +517,7 @@ export default function AdminDeliveryClient({ activeOrders, archivedOrders, deli
         sheetHtml += `
           <div style="margin-top: 20px; margin-bottom: 15px;">
             <h2 style="font-size: 18px; color: #1A1410; background-color: #FAF6F1; padding: 6px 12px; border-left: 4px solid #D4541C; margin-bottom: 10px;">
-              📍 ${commune} (${communeOrders.length} colis)
+              📍 ${escapeHtml(commune)} (${communeOrders.length} colis)
             </h2>
             <table border="1" cellspacing="0" cellpadding="6" style="width: 100%; border-collapse: collapse; font-size: 12px; border-color: #DDD;">
               <thead>
@@ -633,23 +535,24 @@ export default function AdminDeliveryClient({ activeOrders, archivedOrders, deli
 
         communeOrders.forEach((o) => {
           globalIdx++;
-          const itemsList = o.items?.map((item) => `${item.name} (${item.size}/${item.color}) ×${item.qty}`).join('<br>') || '';
+          const itemsList = o.items?.map((item) => escapeHtml(`${item.name} (${item.size}/${item.color}) ×${item.qty}`)).join('<br>') || '';
           sheetHtml += `
                 <tr>
                   <td style="text-align: center;">${globalIdx}</td>
-                  <td style="font-family: monospace; font-weight: bold;">${o.ref?.split('-').pop()}</td>
+                  <td style="font-family: monospace; font-weight: bold;">${escapeHtml(o.ref?.split('-').pop())}</td>
                   <td>
-                    <strong>${o.customerName}</strong>
-                    ${o.customerLocation ? `<br><span style="color: #555; font-size: 11px;">${o.customerLocation}</span>` : ''}
-                    ${o.deliveryNote ? `<br><span style="color: #D4541C; font-size: 11px;">Note: ${o.deliveryNote}</span>` : ''}
-                    ${o.type ? `<br><span style="display: inline-block; background-color: #0F172A; color: white; padding: 2px 6px; border-radius: 4px; font-size: 10px; font-weight: bold; text-transform: uppercase; margin-top: 4px;">${o.type}</span>` : ''}
+                    <strong>${escapeHtml(o.customerName)}</strong>
+                    ${o.customerLocation ? `<br><span style="color: #555; font-size: 11px;">${escapeHtml(o.customerLocation)}</span>` : ''}
+                    ${o.deliveryNote ? `<br><span style="color: #D4541C; font-size: 11px;">Note: ${escapeHtml(o.deliveryNote)}</span>` : ''}
+                    ${o.type ? `<br><span style="display: inline-block; background-color: #0F172A; color: white; padding: 2px 6px; border-radius: 4px; font-size: 10px; font-weight: bold; text-transform: uppercase; margin-top: 4px;">${escapeHtml(o.type)}</span>` : ''}
+                    ${sharedIds.has(o.id) ? '<br><strong style="font-size: 10px;">Colis BJ partagé, non compté dans le total</strong>' : ''}
                   </td>
                   <td>
-                    ${o.customerPhone}
-                    ${o.customerPhone2 ? `<br><span style="color: #666;">${o.customerPhone2}</span>` : ''}
+                    ${escapeHtml(o.customerPhone)}
+                    ${o.customerPhone2 ? `<br><span style="color: #666;">${escapeHtml(o.customerPhone2)}</span>` : ''}
                   </td>
                   <td>${itemsList}</td>
-                  <td style="text-align: right; font-weight: bold;">${formatPrice((o.total || 0) - (o.discount || 0) + (o.deliveryFee || 0))}</td>
+                  <td style="text-align: right; font-weight: bold;">${formatPrice(orderAmount(o))}</td>
                 </tr>
           `;
         });
@@ -994,8 +897,8 @@ export default function AdminDeliveryClient({ activeOrders, archivedOrders, deli
                               type="button"
                               className="cell-btn-icon"
                               onClick={() => setReproOrder(order)}
-                              disabled={isPending}
-                              title="Repro-dispo demain"
+                              disabled={isPending || !canReschedule(order)}
+                              title={canReschedule(order) ? "Repro-dispo demain" : "Report possible seulement pour un colis emballe ou en livraison"}
                             >
                               <CalendarClock size={14} />
                             </button>
@@ -1116,9 +1019,9 @@ export default function AdminDeliveryClient({ activeOrders, archivedOrders, deli
           {Object.entries(groupedByDate).map(([date, dateOrders]) => {
             const dateStats = {
               total: dateOrders.length,
-              delivered: dateOrders.filter(o => o.status === "DELIVERED").length,
+              delivered: dateOrders.filter(o => o.status === "DELIVERED" || o.status === "PARTIALLY_DELIVERED").length,
               returned: dateOrders.filter(o => o.status === "RETURNED" || o.status === "CANCELLED").length,
-              cash: dateOrders.filter(o => o.status === "DELIVERED").reduce((acc, o) => acc + Number(o.total || 0) + Number(o.deliveryFee || 0), 0)
+              cash: dateOrders.reduce((acc, o) => acc + collectedAmount(o), 0)
             };
             const isExpanded = expandedDate === date;
 
@@ -1131,10 +1034,10 @@ export default function AdminDeliveryClient({ activeOrders, archivedOrders, deli
                   <div className="date-info">
                     <div className="calendar-box">
                       <Calendar size={18} />
-                      <span>{new Date(date).getDate()}</span>
+                      <span>{parseKey(date).getDate()}</span>
                     </div>
                     <div>
-                      <h4>{new Date(date).toLocaleDateString("fr-FR", { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</h4>
+                      <h4>{parseKey(date).toLocaleDateString("fr-FR", { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</h4>
                       <p>{dateOrders.length} commandes au total</p>
                     </div>
                   </div>
@@ -1179,7 +1082,7 @@ export default function AdminDeliveryClient({ activeOrders, archivedOrders, deli
                                 <div className="cell-muted">{o.commune}</div>
                               </td>
                               <td>{o.deliverymanName || '-'}</td>
-                              <td>{formatPrice(Number(o.total || 0) + Number(o.deliveryFee || 0))}</td>
+                              <td>{formatPrice(orderAmount(o))}</td>
                               <td><StatusBadge status={o.status} size="sm" /></td>
                               <td>
                                 <button
@@ -1232,10 +1135,10 @@ export default function AdminDeliveryClient({ activeOrders, archivedOrders, deli
           {todaySheets.length === 0 ? (
             <EmptyState icon="🚛" title="Aucune commande attribuée aujourd'hui" description="Attribuez des commandes aux livreurs pour générer les fiches." />
           ) : (
-            todaySheets.map(({ driver, orders: driverOrders }) => {
-              const totalAmount = driverOrders.reduce((s, o) => s + (o.total || 0) + (o.deliveryFee || 0) - (o.discount || 0), 0);
-              const totalProducts = driverOrders.reduce((s, o) => s + (o.total || 0) - (o.discount || 0), 0);
-              const totalDeliveryFee = driverOrders.reduce((s, o) => s + (o.deliveryFee || 0), 0);
+            todaySheets.map(({ driver, orders: driverOrders, counted, sharedIds }) => {
+              const totalAmount = sumAmount(counted);
+              const totalDeliveryFee = counted.reduce((s, o) => s + Number(o.deliveryFee || 0), 0);
+              const totalProducts = totalAmount - totalDeliveryFee;
               const initials = driver.name.split(' ').map((n: string) => n[0]).join('').toUpperCase().slice(0, 2);
 
               const byCommune: Record<string, DeliveryAdminOrder[]> = {};
@@ -1267,7 +1170,7 @@ export default function AdminDeliveryClient({ activeOrders, archivedOrders, deli
                         </button>
                       </div>
                       <div className="sheet-date">
-                        {(filterDate ? new Date(filterDate) : new Date()).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}
+                        {(filterDate ? parseKey(filterDate) : new Date()).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}
                       </div>
                       <div className="sheet-stats-row">
                         <span><strong>{driverOrders.length}</strong> colis</span>
@@ -1309,6 +1212,7 @@ export default function AdminDeliveryClient({ activeOrders, archivedOrders, deli
                                   <strong>{o.customerName}</strong>
                                   {o.customerLocation && <div className="sheet-addr">{o.customerLocation}</div>}
                                   {o.deliveryNote && <div className="sheet-note">Note: {o.deliveryNote}</div>}
+                                  {sharedIds.has(o.id) && <div className="sheet-note">Colis BJ partagé, non compté dans le total</div>}
                                   {o.type && <div style={{ display: 'inline-block', backgroundColor: '#0F172A', color: 'white', padding: '2px 6px', borderRadius: '4px', fontSize: '10px', fontWeight: 'bold', textTransform: 'uppercase', marginTop: '4px' }}>{o.type}</div>}
                                 </td>
                                 <td className="col-phone">
@@ -1322,7 +1226,7 @@ export default function AdminDeliveryClient({ activeOrders, archivedOrders, deli
                                   ))}
                                 </td>
                                 <td className="col-total">
-                                  <div style={{ fontWeight: 900 }}>{formatPrice((o.total || 0) - (o.discount || 0) + (o.deliveryFee || 0))}</div>
+                                  <div style={{ fontWeight: 900 }}>{formatPrice(orderAmount(o))}</div>
                                 </td>
                               </tr>
                             );

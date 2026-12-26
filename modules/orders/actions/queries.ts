@@ -2,6 +2,7 @@ import prisma from "@/lib/prisma";
 import { annotateBlockingStock } from "@/modules/products/availability";
 import { OrderStatus, Prisma } from "@prisma/client";
 import { getSession } from "@/modules/auth/actions";
+import { currentCycleHistory } from "@/modules/orders/recovery";
 
 type OrdersQueryParams = {
   page?: string | number | null;
@@ -95,7 +96,7 @@ export async function getOrdersListData(params: OrdersQueryParams, user: Session
     prisma.order.findMany({
       where,
       orderBy: { createdAt: "desc" },
-      include: { items: true, commercial: true },
+      include: { items: true },
       take: ORDERS_PAGE_SIZE,
       skip,
     }),
@@ -148,10 +149,10 @@ export async function getOrdersListData(params: OrdersQueryParams, user: Session
 
 export async function getOrdersStaffData() {
   const session = await getSession();
-  const where: Prisma.UserWhereInput = {};
-  if (!session || session.role !== "developer") {
-    where.role = { not: "DEVELOPER" };
-  }
+  // Personnel uniquement : les comptes clients de la boutique n'ont rien a faire ici.
+  const where: Prisma.UserWhereInput = {
+    role: { notIn: session?.role === "developer" ? ["CUSTOMER"] : ["CUSTOMER", "DEVELOPER"] },
+  };
 
   const staffUsers = await prisma.user.findMany({
     where,
@@ -224,6 +225,10 @@ const REMINDER_QUERY_STATUSES: OrderStatus[] = [
   ...ALTERNATIVE_CARRYOVER_STATUSES,
 ];
 
+// Prefiltre SQL des rappels : volontairement plus large que ISSUE_KEYWORDS (racines sans
+// accent), pour ne jamais ecarter une commande que le tri exact ci-dessous garderait.
+const REMINDER_SQL_PATTERN = "propos|alternativ|indispo|manqu|pas en stock|puis|rupture|incompl|partiel";
+
 const ISSUE_KEYWORDS = ["propose", "alternative", "indispo", "manque", "pas en stock", "épuisé", "rupture", "incomplet", "partiel"];
 const ALTERNATIVE_KEYWORDS = ["propose", "alternative"];
 
@@ -283,13 +288,25 @@ export async function getNonPackedOrdersData(
   const tomorrow = new Date(today);
   tomorrow.setDate(tomorrow.getDate() + 1);
 
-  const where: Record<string, unknown> = {
+  const where: Prisma.OrderWhereInput = {
     deletedAt: null,
     status: { in: REMINDER_QUERY_STATUSES },
   };
 
   if (user?.role?.toLowerCase() === "commercial") {
     where.commercialId = user.id;
+  }
+
+  if (period === "all") {
+    const mentions = await prisma.$queryRaw<{ id: string }[]>`
+      SELECT id FROM "Order"
+      WHERE "deletedAt" IS NULL AND status::text = ANY(${REMINDER_QUERY_STATUSES as string[]})
+        AND history::text ~* ${REMINDER_SQL_PATTERN}`;
+    where.OR = [{ status: { in: DIRECT_REMINDER_STATUSES } }, { id: { in: mentions.map((row) => row.id) } }];
+  } else {
+    // La date d'un rappel n'est jamais posterieure a la derniere modification de la commande :
+    // inutile de relire celles qui n'ont pas bouge depuis le debut de la periode.
+    where.updatedAt = { gte: period === "today" ? today : yesterday };
   }
 
   const allOrders = await prisma.order.findMany({
@@ -302,7 +319,8 @@ export async function getNonPackedOrdersData(
   const withAlternatives: unknown[] = [];
 
   allOrders.forEach((order) => {
-    const history = Array.isArray(order.history) ? (order.history as OrderHistoryEntry[]) : [];
+    // Commande relancée après récupération : les incidents d'avant ne sont plus à rappeler.
+    const history = currentCycleHistory(order.history) as OrderHistoryEntry[];
     const lastIssueEvent = [...history].reverse().find((entry) => isReminderIssueAction(entry.action));
 
     // Une alternative est detectee si elle apparait n'importe ou dans l'historique :

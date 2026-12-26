@@ -1,5 +1,84 @@
 # Journal de mémoire IA
 
+## 2026-12-26 — Écran Livraisons : retour à l'ancienne interface
+
+- Demande du client : il préfère l'interface d'avant le 25/12 sur `admin/delivery`. `AdminDeliveryClient.tsx` et `admin-delivery-client.css` repris du commit `d90c891` ; `DeliveryList`, `DeliveryBoard`, `DeliverySheets`, `DeliveryArchives` supprimés (dans l'historique : `f9d4ecb`). Planning, Commandes récupérées et Corrections ne changent pas.
+- Calculs corrigés le 25/12 gardés (`delivery-utils.ts`) : colis BJ partagés hors du total à encaisser, texte client échappé dans Word, archives au jour réel de clôture avec le montant reçu, report réservé aux colis emballés ou en livraison, recherche par téléphone.
+- `delivery-screen.css`, `DeliveryDialogs.tsx` et `delivery-utils.ts` restent utilisés par d'autres pages : ne pas les supprimer.
+- Disparus avec la nouvelle interface : raccourcis « en retard » et « sans date », vue et filtres dans l'adresse.
+
+## 2026-12-25 — Commandes récupérées refaites (`orders/recovered`)
+
+- Page serveur réduite à la lecture ; écran `modules/orders/components/recovered/` (vues Commandes et Commerciaux), règles d'affichage pures `modules/orders/recovery-view.ts`. Période et type de date lus par le serveur, le reste filtré à l'écran et gardé dans l'adresse (`state`, `q`, `commercialId`, `orderCommercialId`, `fromStatus`, `view`). Ancien lien `state=pending` = « En cours ».
+- « En attente » est séparé en « En cours », « À relancer » (retournée, reprogrammée, repro-dispo, indisponible) et « Annulées ». Le montant récupéré et le classement ne comptent toujours que les commandes livrées.
+- `RecoveryModal` (partagée avec la liste des commandes) : confirmation dans l'écran, erreurs réseau traitées, « Retirer et relancer » enchaîne le retrait et la nouvelle saisie. Le retrait est enregistré avant la nouvelle saisie : fermer entre les deux laisse la commande sans récupération.
+- Règles, droits et actions serveur inchangés. `RecoveryRowActions.tsx` n'est plus utilisé (fichier laissé en place).
+- Vérifié sur `/dev/delivery-preview?view=recovered` (`&role=commercial`), tsc, eslint, `test-recovery-relaunch`. Non vérifié avec la vraie base.
+
+## 2026-12-25 — Planning des livreurs refait (`admin/delivery/planning`)
+
+- `PlanningClient` (vues Semaine et Communes), `PlanningDialogs` (absence d'un jour, livreurs d'une commune, planning complet), règles pures dans `helpers/week.ts`. Boutons, fenêtres et panneau repris de `admin/delivery/delivery-screen.css` et `DeliveryDialogs.tsx`.
+- Alerte « Communes sans livreur présent » : même règle que le moteur (si tous les affectés manquent, pas de repli sur les livreurs habituels). Un jour où aucun livreur planifié ne travaille n'est pas signalé.
+- Sans planning, un livreur actif est proposé tous les jours, dimanche compris : l'écran l'affiche ainsi. Le marquer absent ou l'affecter à une commune lui crée un planning du lundi au samedi (annoncé dans la fenêtre).
+- Format enregistré et actions serveur inchangés (accents des messages seulement). Affecter une commune à plusieurs livreurs enregistre un livreur après l'autre.
+- Vérifié sur `/dev/delivery-preview?view=planning` (ordinateur, tablette, mobile), tsc, eslint, `test-delivery-dispatch`. Non vérifié avec la vraie base.
+
+## 2026-12-25 — Écran Livraisons refait (`admin/delivery`)
+
+- Demande du propriétaire : écran plus simple et plus propre. Découpé en `AdminDeliveryClient` (état, actions), `DeliveryList`, `DeliveryBoard`, `DeliverySheets`, `DeliveryArchives`, `DeliveryDialogs`, règles pures dans `delivery-utils.ts`, styles `delivery-screen.css`. `admin-delivery-client.css` ne garde que les styles partagés avec les fenêtres de répartition et la page Corrections.
+- Vue, date, statut, livreur et commune sont dans l'adresse (`vue`, `date`, `statut`, `livreur`, `commune`). Raccourcis « en retard » et « sans date ». Une action groupée ne porte que sur les colis visibles.
+- « À attribuer » compte aussi les repro-dispo (ils gardent leur ancien livreur). Report possible seulement pour un colis emballé ou en livraison.
+- Fiches : un colis BJ attribué compte chez son livreur ; les autres BJ restent montrés à tous, à part, hors du total à encaisser. Le filtre de statut ne s'applique plus aux fiches. Texte client échappé dans l'export Word.
+- Archives : période propre, classées au jour réel de clôture, encaissé = `amountReceived` sinon montant attendu, livraisons partielles comprises.
+- Attribuer notifie le livreur : pas de bouton « annuler », mais un choix explicite du livreur. Retirer un livreur ne change pas le statut (texte de l'écran aligné sur le serveur).
+- `page.tsx` n'envoie plus l'historique des commandes au navigateur. Actions serveur inchangées. Non traités : `assignOrderToDeliveryman` sans verrou ; `reopenDeliveryOrder` ne ressort pas le stock d'un retour.
+- Vérifié sur `/dev/delivery-preview` (données fictives enrichies) : ordinateur, tablette, mobile, impression, Word ; tsc, eslint, `test-delivery-dispatch`. Non vérifié avec la vraie base ni une vraie session.
+
+## 2026-12-25 — Caisse : les livraisons comptent le jour réel
+
+- Décision du propriétaire : l'argent compte le jour où la livraison est validée (`deliveredAt`), plus le jour prévu (`deliveryDate`). Règle dans `modules/accounting/delivery-day.ts`, test `scripts/test-accounting-day.mjs`.
+- Bascule au lundi 28/12/2026 : les livraisons validées avant gardent le jour prévu, pour ne pas compter deux fois celles des sessions closes. Cette date doit rester postérieure à la mise en ligne.
+- Une livraison du dimanche compte le lundi (aucune session le dimanche).
+- Non traité : les livraisons déjà validées après la clôture de leur journée prévue.
+
+## 2026-12-25 — Pages légales demandées par Google Play
+
+- Ajout de `/politique-confidentialite` et `/suppression-compte` (mise en page commune `components/public/LegalPage.tsx`), liens dans le pied de page et le sitemap.
+- `next.config.ts` redirige les adresses de l'ancien site déclarées sur Google Play (`/politique-confidentialite.html`, `/contact.html`) vers ces pages.
+- La suppression se fait sur demande (e-mail ou téléphone), sous 30 jours : aucun outil de suppression automatique n'existe. Textes et mise en ligne validés par le propriétaire.
+
+## 2026-12-25 — Popup « Notes & Rappels » retiré
+
+- Demande du propriétaire : annonce retirée de `modules/changelog/entries.ts`. L'outil Notes (icône en haut) et le système d'annonces restent en place.
+
+## 2026-12-25 — Vitesse des écrans (étape 2 de l'analyse)
+
+- Rappels : « Aujourd'hui » et « Hier » ne lisent que les commandes modifiées depuis le début de la période ; « Tout » est préfiltré par la base et relu une fois par minute.
+- Emballage : `/api/orders/packing?from=&to=` ne charge que la période affichée (un jour de marge, le filtre exact reste à l'écran). Pause quand l'onglet est masqué, « Toutes » une fois par minute, historique réduit aux alternatives. Changer de période vide la sélection.
+- Vérification : toujours toutes les 3 s, mais `/api/delivery-sheet` répond 204 si rien n'a changé (`version` = nombre + dernière modification) ; relecture complète chaque minute.
+- Espace livreur web : `/api/rider-missions-version` toutes les 10 s, page rechargée seulement si l'empreinte change ou toutes les 2 minutes. `loadRiderOrders` ne lit plus l'historique. L'application livreur garde le même format.
+- Tableau de bord admin : totaux calculés par la base, détail limité au mois et aux 7 derniers jours. `generateUniqueRef` : la base cherche le premier numéro libre.
+- Index à appliquer par le propriétaire : `prisma/manual-migrations/add_performance_indexes.sql` (facultatif pour le code).
+- Vérifié : ancien et nouveau code comparés en lecture seule sur les mêmes données réelles, mêmes résultats. Une écriture SQL directe qui ne touche pas `updatedAt` n'est vue qu'à la relecture complète.
+
+## 2026-12-25 — Sécurité des accès (points 1 à 3 de l'analyse)
+
+- Comptes clients exclus du back-office : refus à la connexion, dans `getSession` et dans `lib/staff-route-guard.ts` (un ancien jeton client est coupé). Compte supprimé avec jeton encore valide : le tableau de bord affiche « Session terminée ».
+- Mots de passe hachés jamais lus par défaut (`omit` global dans `lib/prisma.ts`) ; une connexion les demande explicitement. `commercial` retiré de la liste des commandes, `createdBy` réduit à id et nom. La liste du personnel n'inclut plus les comptes clients.
+- Entrepôts : session exigée partout ; créer, modifier, supprimer, transférer et ajuster réservés à admin et stock. `requirePageRole` (`lib/page-access.ts`) protège CRM, inventaire, marketing, ruptures, impression de vérification, entrepôts, paramètres et commandes, selon les accès du menu. `/api/orders`, `/to-process` et `/non-packed` contrôlent aussi le rôle.
+- Commande du site : `modules/orders/actions/public-checkout.ts` recalcule nom, prix, frais et remise depuis la base et ignore les autres champs. Si le total affiché diffère, la commande est refusée et le panier se met à jour. `createOrder` n'accepte plus `source: "public"`. API mobile inchangée.
+- Connexion du personnel : 8 échecs par compte et adresse, 60 par adresse, sur 15 minutes (`lib/rate-limit.ts`, en mémoire du processus : remis à zéro au redémarrage). La connexion client du site n'est pas limitée.
+- Vérifié : `node scripts/test-access-security.mjs` (base simulée) ; scripts mobile-api, order-exchanges et order-reprogramming réparés (module non simulé). À faire par le propriétaire après déploiement : changer les mots de passe des commerciaux, dont les hachages étaient exposés.
+
+## 2026-12-19 — « Récupérer » relance la commande avec la même référence
+
+- Demande du propriétaire : une commande récupérée repart comme une nouvelle (collecte, emballage, livraison) en gardant sa référence et son contenu. Plan validé par lui avant le code. Aucun changement de schéma.
+- `relaunchPlan` (`modules/orders/recovery.ts`) : retournée, reprogrammée, repro-dispo, indisponible → relance ; déjà dans le circuit, en livraison, livrée → récupération seulement notée ; refus si une commande REPRO… issue d'elle est active ou livrée, si elle est rattachée à un règlement, ou si une partie a déjà été livrée.
+- `relaunchOrder` (`recovery-actions.ts`), en une transaction avec verrou sur `updatedAt` : statut Confirmée, `confirmedAt` du jour, nouvelle date de livraison, articles à emballer et vérifier, étiquette à refaire, livreur retiré, stock rendu seulement s'il était encore sorti. Puis automatisations « changement de statut » et attribution automatique, comme une confirmation normale.
+- L'entrée d'historique « Relance après récupération » ouvre un nouveau passage : `currentCycleHistory` fait ignorer à la collecte, à l'emballage et à la fiche de rappel les « collecté », « indisponible » et alternatives d'avant. La collecte charge aussi les commandes récupérées au-delà des 300 dernières et les classe à la date de relance. Badge « Récupérée » à la collecte et à l'emballage.
+- Corriger une récupération ne relance rien ; la retirer ne change pas le statut. Commande revenue une seconde fois, ou récupération saisie avant ce changement : un admin la retire, puis on la récupère à nouveau.
+- Vérifié : `node scripts/test-recovery-relaunch.mjs` (données simulées), TypeScript OK, lint sans nouvelle erreur. `scripts/test-order-exchanges.mjs` échoue au démarrage (module `@/modules/products/availability` non simulé dans le script), sans lien avec ce changement. Non vérifié : relance réelle (la base locale est celle de production), compte commercial.
+
 ## 2026-12-19 — Commandes récupérées : tout afficher par défaut
 
 - `/zangochap-manager/orders/recovered` semblait vide : elle ne montrait par défaut que les commandes déjà livrées. Par défaut elle montre maintenant toutes les récupérations saisies (livrées ou en attente), période selon la date d'intervention. Les totaux et montants ne comptent toujours que les commandes livrées.
